@@ -45,31 +45,35 @@ team_t team = {
 
 #define WSIZE 4
 #define DSIZE 8
-#define CHUNKSIZE (1<<12)
+#define CHUNKSIZE (1<<10)
 
 #define MAX(x,y) ((x)>(y) ? (x):(y))
-#define PACK(size,alloc) ((size) | (alloc))
+#define PACK(size,alloc,rf) ((size) | (alloc) | (rf))
 
 #define GET(p) (*(unsigned int *)(p))
 #define PUT(p,val) (*(unsigned int *)(p) = (val))
 
 #define GET_SIZE(p) (GET(p) & ~ 0x7)
 #define GET_ALLOC(p) (GET(p) & 0x1)
+#define REALLOC_FLAG(p) (GET(p) & 0x2)
 
 #define HDRP(bp) ((char *)(bp) - WSIZE)
+// #define FTRP(bp) ((char *)(bp) + GET_SIZE(HDRP(bp)) - DSIZE)
 #define FTRP(bp) ((char *)(bp) + GET_SIZE(HDRP(bp)) - DSIZE)
+
+
 
 #define NEXT_BLKP(bp) (((char *)(bp) + GET_SIZE((char*)(bp) - WSIZE)))
 #define PREV_BLKP(bp) ((char *)(bp) - GET_SIZE((char*)(bp) - DSIZE))
 
 
-
-
-
 static char *heap_listp;
-static void *extend_heap(size_t words);
+static void *extend_heap(size_t words, size_t rf);
 static void *find_fit(size_t asize);
 static void place(void *bp, size_t asize);
+static void *malloc_rf(size_t size, size_t rf);
+
+
 
 /*
  * mm_init - initialize the malloc package.
@@ -81,11 +85,11 @@ int mm_init(void)
     }
     
     PUT(heap_listp,0); //alignment padding
-    PUT(heap_listp + (1*WSIZE), PACK(DSIZE,1)); //prologue header
-    PUT(heap_listp + (2*WSIZE), PACK(DSIZE,1)); //prologue footer
-    PUT(heap_listp + (3*WSIZE), PACK(0,1)); //epilogue header
+    PUT(heap_listp + (1*WSIZE), PACK(DSIZE,1,0)); //prologue header
+    PUT(heap_listp + (2*WSIZE), PACK(DSIZE,1,0)); //prologue footer
+    PUT(heap_listp + (3*WSIZE), PACK(0,1,0)); //epilogue header
     heap_listp += (2*WSIZE);
-    if(extend_heap(CHUNKSIZE/WSIZE) == NULL){
+    if(extend_heap(CHUNKSIZE/WSIZE, 0) == NULL){
         return -1;
     }
 
@@ -120,21 +124,21 @@ static void *coalesce(void *bp){
     }
     else if (prev_alloc && !next_alloc) {
         size += GET_SIZE(HDRP(NEXT_BLKP(bp)));
-        PUT(HDRP(bp), PACK(size, 0));
-        PUT(FTRP(bp), PACK(size, 0));
+        PUT(HDRP(bp), PACK(size, 0,0));
+        PUT(FTRP(bp), PACK(size, 0,0));
     }
 
     else if (!prev_alloc && next_alloc) {
         bp = PREV_BLKP(bp);
         size += GET_SIZE(HDRP(bp));
-        PUT(HDRP(bp), PACK(size, 0));
-        PUT(FTRP(bp), PACK(size, 0));
+        PUT(HDRP(bp), PACK(size, 0, 0));
+        PUT(FTRP(bp), PACK(size, 0, 0));
     }
 
     else {
         size+= GET_SIZE(HDRP(PREV_BLKP(bp))) + GET_SIZE(HDRP(NEXT_BLKP(bp)));
-        PUT(HDRP(PREV_BLKP(bp)),PACK(size, 0));
-        PUT(FTRP(NEXT_BLKP(bp)),PACK(size, 0));
+        PUT(HDRP(PREV_BLKP(bp)),PACK(size, 0, 0));
+        PUT(FTRP(NEXT_BLKP(bp)),PACK(size, 0, 0));
         bp = PREV_BLKP(bp);
     }
     return bp;
@@ -142,18 +146,49 @@ static void *coalesce(void *bp){
 }
 
 
-static void *extend_heap(size_t words)
+static void *extend_heap(size_t words, size_t rf)
 {
     char *bp;
     size_t size;
+    size_t prev_rf;
+
+    prev_rf = REALLOC_FLAG((char *)mem_heap_hi() + 1 - WSIZE);
 
     size = (words % 2) ? (words +1)*WSIZE : words*WSIZE;
+    
+    
+    if (rf == 2 && prev_rf == 2){
+        if ((long)(bp = mem_sbrk(size)) == -1)
+        return NULL;    
+        PUT(HDRP(bp), PACK(size,0, 0));
+        PUT(FTRP(bp), PACK(size,0, 0));
+        PUT(HDRP(NEXT_BLKP(bp)), PACK(0,1,2));
+    }
+    
+    if (rf == 0 && prev_rf == 2 ){
     if ((long)(bp = mem_sbrk(size)) == -1)
-    return NULL;
+    return NULL;    
+            PUT(HDRP(bp), PACK(size,0, 0));
+            PUT(FTRP(bp), PACK(size,0, 0));
+            PUT(HDRP(NEXT_BLKP(bp)), PACK(0,1,0));
+    }
 
-    PUT(HDRP(bp), PACK(size,0));
-    PUT(FTRP(bp), PACK(size,0));
-    PUT(HDRP(NEXT_BLKP(bp)), PACK(0,1));
+        if (rf == 0 && prev_rf == 0 ){
+    if ((long)(bp = mem_sbrk(size)) == -1)
+    return NULL;    
+            PUT(HDRP(bp), PACK(size,0, 0));
+            PUT(FTRP(bp), PACK(size,0, 0));
+            PUT(HDRP(NEXT_BLKP(bp)), PACK(0,1,0));
+    }
+
+   if (rf == 2 && prev_rf == 0){
+    if ((long)(bp = mem_sbrk(size)) == -1)
+    return NULL;    
+            PUT(HDRP(bp), PACK(size,0, 0));
+            PUT(FTRP(bp), PACK(size,0, 0));
+            PUT(HDRP(NEXT_BLKP(bp)), PACK(0,1,2));
+    }
+
 
     return coalesce(bp);
 }
@@ -165,8 +200,8 @@ void mm_free(void *bp)
 {
     size_t size = GET_SIZE(HDRP(bp));
 
-    PUT(HDRP(bp), PACK(size,0));
-    PUT(FTRP(bp), PACK(size,0));
+    PUT(HDRP(bp), PACK(size,0,0));
+    PUT(FTRP(bp), PACK(size,0,0));
     
     coalesce(bp);
 }
@@ -179,31 +214,69 @@ void *mm_realloc(void *ptr, size_t size)
 {
     void *oldptr = ptr;
     void *newptr;
+    size_t asize;
     size_t copySize;
+    size_t newSize;
+    size_t curSuc = GET_SIZE(HDRP(ptr)) + GET_SIZE(HDRP(NEXT_BLKP(ptr)));
+    size_t preCur = GET_SIZE(HDRP(ptr)) + GET_SIZE(HDRP(PREV_BLKP(ptr)));
+    size_t preCurSuc = GET_SIZE(HDRP(ptr)) + GET_SIZE(HDRP(PREV_BLKP(ptr))) + GET_SIZE(HDRP(NEXT_BLKP(ptr)));
+    size_t rf;
     
-    copySize = GET_SIZE(HDRP(oldptr));
+
+    if (size <= DSIZE) asize = 2*DSIZE;
+    else asize = DSIZE * ((size + (DSIZE) + (DSIZE-1)) / DSIZE);
+
+    if (asize <= GET_SIZE(HDRP(ptr))) return ptr;
+    
+    copySize = GET_SIZE(HDRP(oldptr))  - DSIZE;
     // copySize = *(size_t *)((char *)oldptr - SIZE_T_SIZE);
     
-    if (size > GET_SIZE(HDRP(ptr)) && (size < GET_SIZE(HDRP(ptr)) + GET_SIZE(HDRP(NEXT_BLKP(ptr)))) && !GET_ALLOC(HDRP(NEXT_BLKP(ptr)))) {
+    if (asize > GET_SIZE(HDRP(ptr)) && (asize <= curSuc) && !GET_ALLOC(HDRP(NEXT_BLKP(ptr)))) {
+        newSize = curSuc;
 
-        PUT(HDRP(ptr), PACK(size, 1));
-        PUT(FTRP(NEXT_BLKP(ptr)), PACK(size, 1));
+        if ((newSize - asize) >= (2*DSIZE)) {
+        PUT(HDRP(ptr), PACK(asize, 1, 0));
+        PUT(FTRP(ptr), PACK(asize, 1, 0));
+        
+        PUT(HDRP(NEXT_BLKP(ptr)), PACK(newSize - asize, 0, 0));
+        PUT(FTRP(NEXT_BLKP(ptr)), PACK(newSize - asize, 0, 0));
+        }
+
+        else {
+        PUT(HDRP(ptr), PACK(newSize, 1, 0));
+        PUT(FTRP(ptr), PACK(newSize, 1, 0));
+        }
+        
         return ptr;
     }
     
-    if (size > GET_SIZE(HDRP(ptr)) && (size < GET_SIZE(HDRP(ptr)) + GET_SIZE(HDRP(PREV_BLKP(ptr)))) && !GET_ALLOC(HDRP(PREV_BLKP(ptr)))) {
-        PUT(HDRP(PREV_BLKP(ptr)), PACK(size, 1));
-        PUT(FTRP(ptr), PACK(size, 1));
-        return PREV_BLKP(ptr);
+    if (asize > GET_SIZE(HDRP(ptr)) && (asize <= preCur) && !GET_ALLOC(HDRP(PREV_BLKP(ptr)))) {
+        newSize = preCur;
+        char * prev_blk = PREV_BLKP(ptr);
+        PUT(HDRP(PREV_BLKP(ptr)), PACK(newSize, 1, 0));
+        PUT(FTRP(ptr), PACK(newSize, 1, 0));
+        
+        memmove(PREV_BLKP(ptr), ptr, copySize);
+
+        return (void *)prev_blk;
     }
     
-    if (size > GET_SIZE(HDRP(ptr)) && (size < GET_SIZE(HDRP(ptr)) + GET_SIZE(HDRP(PREV_BLKP(ptr)))) && !GET_ALLOC(HDRP(PREV_BLKP(ptr))) && (size < GET_SIZE(HDRP(ptr)) + GET_SIZE(HDRP(NEXT_BLKP(ptr)))) && !GET_ALLOC(HDRP(NEXT_BLKP(ptr)))) {
-        PUT(HDRP(PREV_BLKP(ptr)), PACK(size, 1));
-        PUT(FTRP(NEXT_BLKP(ptr)), PACK(size, 1));
-        return PREV_BLKP(ptr);
-    }
+    if (asize > GET_SIZE(HDRP(ptr)) && (asize <= preCurSuc) && !GET_ALLOC(HDRP(PREV_BLKP(ptr))) && !GET_ALLOC(HDRP(NEXT_BLKP(ptr)))) {
+        newSize = preCurSuc;
+        char * prev_blk = PREV_BLKP(ptr);
 
-    else newptr = mm_malloc(size);
+        PUT(HDRP(PREV_BLKP(ptr)), PACK(newSize, 1, 0));
+        PUT(FTRP(NEXT_BLKP(ptr)), PACK(newSize, 1, 0));
+
+        memmove(PREV_BLKP(ptr), ptr, copySize);
+        
+        return (void *)prev_blk;
+    }
+    
+    
+    rf = 2;
+    
+    newptr = malloc_rf(size, rf);
     
     if (newptr == NULL) {
         return NULL;
@@ -216,11 +289,14 @@ void *mm_realloc(void *ptr, size_t size)
     memcpy(newptr, oldptr, copySize);
 
     mm_free(oldptr);
+
+
     return newptr;
 }
 
+void *mm_malloc(size_t size) { return malloc_rf(size, 0); }
 
-void *mm_malloc(size_t size){
+void *malloc_rf(size_t size, size_t rf){
     size_t asize; //adjusted block size
     size_t extendsize; //amount to extend if no fit
     char *bp;
@@ -236,7 +312,7 @@ void *mm_malloc(size_t size){
     }
 
     extendsize = MAX(asize, CHUNKSIZE);
-    if ((bp = extend_heap(extendsize/WSIZE)) == NULL)
+    if ((bp = extend_heap(extendsize/WSIZE, rf)) == NULL)
         return NULL;
     place(bp, asize);
     return bp;
@@ -286,14 +362,14 @@ static void place(void *bp , size_t asize)
     size_t cur_size = GET_SIZE(HDRP(bp));
 
     if ((cur_size - asize) >= (2*DSIZE)) {
-        PUT(HDRP(bp), PACK(asize, 1));
-        PUT(FTRP(bp), PACK(asize, 1));
+        PUT(HDRP(bp), PACK(asize, 1 ,0));
+        PUT(FTRP(bp), PACK(asize, 1, 0));
         bp = NEXT_BLKP(bp);
-        PUT(HDRP(bp), PACK(cur_size - asize, 0));
-        PUT(FTRP(bp), PACK(cur_size - asize, 0));
+        PUT(HDRP(bp), PACK(cur_size - asize, 0, 0));
+        PUT(FTRP(bp), PACK(cur_size - asize, 0, 0));
     }
     else {
-        PUT(HDRP(bp), PACK(cur_size, 1));
-        PUT(FTRP(bp), PACK(cur_size, 1));
+        PUT(HDRP(bp), PACK(cur_size, 1, 0));
+        PUT(FTRP(bp), PACK(cur_size, 1, 0));
     }
 }
